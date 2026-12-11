@@ -42,3 +42,11 @@ python -m ring.apps.vpet recognize data/vpet-model.json --ring AA:BB:CC:DD:EE:FF
 ```
 
 训练报告按录制轮次隔离，含各类正确、漏检、误触及混淆记录。准确率、召回率和十分钟负样本门槛未通过时，只能观察事件，不会驱动桌宠。`lift` 开始提起，倾斜控制方向，`release` 放下；断流与退出时结束移动。移动速度与静止区可用 `--move-speed`（像素/秒）和 `--tilt-dead-zone` 调整。正式验收仍需记录实时触发延迟和十分钟日常使用的误触次数。
+
+## 有开始提示的补录流程
+
+新版 `collect` 默认准备 3 秒，然后在终端打印「开始！」并在 JSONL 中写入 `cue` 时间标记；默认采集 1.6 秒。录制时先保持手静止，看到「开始！」立即完成一次手势。示例：`python -m ring.apps.vpet collect data/vpet/s04_wave_01.jsonl --label wave --session s04 --ring D8:B9:F0:CE:F9:AF --wearing right_index_up`。可用 `--prepare` 和 `--duration` 调整。新一轮 `s04` 可先只补录易混淆类别用于诊断；部分标签的测试报告不会获准上线。完整上线评估仍需覆盖全部标签和至少十分钟负样本。
+
+## 候选树模型
+
+安装可选依赖后，可运行 `python -m ring.apps.vpet train-tree data/vpet data/vpet-tree-model.joblib data/vpet-tree-report.json`。训练用验证轮选择门槛，报告分别列出验证轮与测试轮的整段精确率、召回率和负样本误判窗口。只加载本机生成的 `.joblib` 模型。当前模型 `approved=false`，只能用 `python -m ring.apps.vpet recognize data/vpet-tree-model.joblib --ring D8:B9:F0:CE:F9:AF --observe-only` 观察输出，不会控制桌宠。

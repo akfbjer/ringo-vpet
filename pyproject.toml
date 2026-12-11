@@ -17,6 +17,7 @@ ring-studio = "ring.main:main"
 ringo-vpet = "ring.apps.vpet.__main__:main"
 
 [project.optional-dependencies]
+vpet = ["scikit-learn>=1.5,<2"]
 density = ["ai-edge-litert>=2.2,<3"]
 handwriting = ["torch>=2.6,<3"]
 click = [

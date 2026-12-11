@@ -78,6 +78,9 @@ class Model:
 
     @classmethod
     def load(cls, path):
+        if Path(path).suffix == ".joblib":
+            from .tree import TreeModel
+            return TreeModel.load(path)
         p = json.loads(Path(path).read_text(encoding="utf-8"))
         if p.get("version") != 1:
             raise ValueError("unsupported model version")
@@ -92,23 +95,39 @@ class StreamRecognizer:
         self.samples = deque()
         self.last_label = "negative"
         self.last_event = -float('inf')
+        self.pending_label = "negative"
+        self.pending_since = 0.0
+        self.last_inference = -float('inf')
 
     def push(self, item):
         sample = valid_sample(item)
         if sample is None or item.get("discontinuity"):
             self.samples.clear()
             self.last_label = "negative"
+            self.pending_label = "negative"
+            self.last_inference = -float('inf')
             return None
         t, _ = sample
         if self.samples and (t <= self.samples[-1][0] or t - self.samples[-1][0] > .2):
             self.samples.clear()
             self.last_label = "negative"
+            self.pending_label = "negative"
+            self.last_inference = -float('inf')
         self.samples.append(sample)
         while self.samples and self.samples[0][0] < t - WINDOW - .1:
             self.samples.popleft()
+        if t - self.last_inference < .05:
+            return None
+        self.last_inference = t
         label, confidence = self.model.predict(feature(self.samples))
         if label == "negative":
             self.last_label = label
+            self.pending_label = label
+            return None
+        if label != self.pending_label:
+            self.pending_label, self.pending_since = label, t
+            return None
+        if t - self.pending_since < .05:
             return None
         if label == self.last_label or t - self.last_event < self.model.cooldown:
             return None

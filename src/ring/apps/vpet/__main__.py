@@ -29,12 +29,19 @@ def main() -> int:
     recording.add_argument("--session", required=True)
     recording.add_argument("--ring", required=True)
     recording.add_argument("--wearing", required=True)
-    recording.add_argument("--duration", type=float, default=1.2)
+    recording.add_argument("--duration", type=float, default=1.6)
+    recording.add_argument("--prepare", type=float, default=3,
+                           help="seconds before the start cue")
     training = sub.add_parser("train", help="train and evaluate held-out sessions")
     training.add_argument("folder")
     training.add_argument("model")
     training.add_argument("report")
     training.add_argument("--test-session")
+    tree_training = sub.add_parser("train-tree", help="fit optional ExtraTrees classifier")
+    tree_training.add_argument("folder")
+    tree_training.add_argument("model")
+    tree_training.add_argument("report")
+    tree_training.add_argument("--test-session")
     recognize = sub.add_parser("recognize", help="recognize live gestures")
     recognize.add_argument("model")
     recognize.add_argument("--ring", required=True)
@@ -47,11 +54,19 @@ def main() -> int:
         if args.mode == "collect":
             print(json.dumps({"samples": collect(args.path, label=args.label, session=args.session,
                                                  ring=args.ring, duration=args.duration,
-                                                 wearing=args.wearing)}))
+                                                 wearing=args.wearing,
+                                                 prepare=args.prepare)}))
             return 0
         if args.mode == "train":
             print(json.dumps(train(args.folder, args.model, args.report,
                                    test_session=args.test_session), ensure_ascii=False))
+            return 0
+        if args.mode == "train-tree":
+            from .tree import train_tree
+            result = train_tree(args.folder, args.model, args.report,
+                                test_session=args.test_session)
+            print(json.dumps({k: result[k] for k in ("algorithm", "threshold", "approved")},
+                             ensure_ascii=False))
             return 0
         if args.mode == "recognize":
             if not 0 < args.move_speed <= 500 or not 0 <= args.tilt_dead_zone < 1:

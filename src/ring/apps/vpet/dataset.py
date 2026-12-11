@@ -1,6 +1,7 @@
 """Trial recording and session-held-out evaluation."""
 import json
 import time
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -9,26 +10,35 @@ from .bridge import ringo_messages
 from .gestures import LABELS, Model, WINDOW, feature, valid_sample
 
 
-def collect(path, *, label, session, ring, duration, wearing):
-    if label not in LABELS or not session or duration <= WINDOW:
+def collect(path, *, label, session, ring, duration, wearing, prepare=3):
+    if label not in LABELS or not session or duration <= WINDOW or prepare < 0:
         raise ValueError("invalid label, session or duration")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     start = None
+    ready_at = time.monotonic() + prepare
     count = 0
     with path.open("x", encoding="utf-8") as out:
         out.write(json.dumps(dict(type="trial", version=1, label=label, session=session,
-                                  ring=ring, wearing=wearing, duration=duration)) + "\n")
+                                  ring=ring, wearing=wearing, duration=duration,
+                                  prepare=prepare)) + "\n")
+        print(f"准备：{prepare:g} 秒后开始 {label}", flush=True)
         for item in ringo_messages(ring_address=ring):
             if valid_sample(item) is None:
                 continue
+            now = time.monotonic()
+            if now < ready_at:
+                continue
             if start is None:
-                start = time.monotonic()
-            if time.monotonic() - start >= duration:
+                start = now
+                out.write(json.dumps(dict(type="cue", timestamp=item["timestamp"])) + "\n")
+                print("开始！", flush=True)
+            if now - start >= duration:
                 break
             out.write(json.dumps(item, ensure_ascii=False) + "\n")
             count += 1
-        out.write(json.dumps(dict(type="end", samples=count, complete=True)) + "\n")
+        out.write(json.dumps(dict(type="end", samples=count,
+                                  complete=count >= 12)) + "\n")
     return count
 
 
@@ -49,15 +59,43 @@ def load_trials(folder):
         if np.any(np.diff(times) <= 0) or np.max(np.diff(times)) > .2:
             raise ValueError(f"time gap or duplicate samples: {path}")
         vectors = []
-        # One or more non-overlapping windows per trial, avoiding duplicate training examples.
-        for end in np.arange(times[0] + WINDOW, times[-1] + 1e-6, WINDOW):
-            v = feature([s for s in samples if end - WINDOW - .02 <= s[0] <= end + .02])
-            if v is not None:
+        if meta["label"] == "negative":
+            ends = np.arange(times[0] + WINDOW, times[-1] + 1e-6, WINDOW)
+        else:
+            # The gesture can occur anywhere in the trial. Keep its most active
+            # valid window instead of always labelling the quiet tail as gesture.
+            ends = np.arange(times[0] + WINDOW, times[-1] + 1e-6, .05)
+        candidates = []
+        for end in ends:
+            window = [s for s in samples if end - WINDOW - .02 <= s[0] <= end + .02]
+            v = feature(window)
+            if v is None:
+                continue
+            if meta["label"] == "negative":
                 vectors.append(v)
+            else:
+                values = np.asarray([s[1] for s in window])
+                activity = float(np.mean(np.linalg.norm(values[:, 3:], axis=1))
+                                 + .1 * np.std(values[:, :3]))
+                candidates.append((activity, float(end), v))
+        if candidates:
+            # Retain several distinct phases of the same labelled movement.
+            selected = []
+            for activity, end, vector in sorted(candidates, reverse=True):
+                if all(abs(end - chosen_end) >= .15 for chosen_end in selected):
+                    vectors.append(vector)
+                    selected.append(end)
+                if len(selected) == 3:
+                    break
+        if not vectors:
+            fallback = feature(samples)
+            if fallback is not None:
+                vectors.append(fallback)
         if not vectors:
             raise ValueError(f"trial shorter than usable window: {path}")
         trials.append(dict(path=str(path), session=meta["session"], label=meta["label"],
-                           vectors=vectors, duration=times[-1] - times[0],
+                           vectors=vectors, candidates=[v for _, _, v in candidates] if candidates else vectors,
+                           duration=times[-1] - times[0],
                            median_dt=float(np.median(np.diff(times)))))
     if not trials:
         raise ValueError("no .jsonl trials found")
@@ -71,6 +109,14 @@ def fit(trials, *, threshold=1.5, margin=.05, cooldown=.8):
     return Model((x - mean) / scale, labels, mean, scale, threshold, margin, cooldown)
 
 
+def predict_trial(model, trial):
+    predictions = [model.predict(v)[0] for v in trial["candidates"]]
+    votes = Counter(a for a, b in zip(predictions, predictions[1:])
+                    if a == b and a != "negative")
+    label = votes.most_common(1)[0][0] if votes else "negative"
+    return label, predictions
+
+
 def train(folder, model_path, report_path, *, test_session=None):
     trials = load_trials(folder)
     sessions = sorted({t["session"] for t in trials})
@@ -82,8 +128,8 @@ def train(folder, model_path, report_path, *, test_session=None):
     development = [t for t in trials if t["session"] != held]
     test = [t for t in trials if t["session"] == held]
     classes = {t["label"] for t in development}
-    if classes != set(LABELS) or {t["label"] for t in test} != set(LABELS):
-        raise ValueError("every label needs trials in training and test sessions")
+    if classes != set(LABELS) or not test:
+        raise ValueError("training needs every label and test needs at least one trial")
     validation_session = sorted({t["session"] for t in development})[-1]
     fitting = [t for t in development if t["session"] != validation_session]
     validation = [t for t in development if t["session"] == validation_session]
@@ -92,7 +138,7 @@ def train(folder, model_path, report_path, *, test_session=None):
     best = None
     for threshold in (.6, .9, 1.2, 1.5, 2.0, 2.5, 3.0):
         model = fit(fitting, threshold=threshold)
-        pairs = [(t["label"], model.predict(v)[0]) for t in validation for v in t["vectors"]]
+        pairs = [(t["label"], predict_trial(model, t)[0]) for t in validation]
         tp = sum(a == b and a != "negative" for a, b in pairs)
         fp = sum(a != b and b != "negative" for a, b in pairs)
         fn = sum(a != b and a != "negative" for a, b in pairs)
@@ -104,19 +150,22 @@ def train(folder, model_path, report_path, *, test_session=None):
     model = fit(development, threshold=best[1])
     results = []
     for trial in test:
-        predictions = [model.predict(v)[0] for v in trial["vectors"]]
+        prediction, predictions = predict_trial(model, trial)
         results.append(dict(path=trial["path"], expected=trial["label"],
-                            predictions=predictions, median_dt=trial["median_dt"]))
-    pairs = [(r["expected"], p) for r in results for p in r["predictions"]]
+                            prediction=prediction, predictions=predictions,
+                            median_dt=trial["median_dt"]))
+    pairs = [(r["expected"], r["prediction"]) for r in results]
     tp = sum(a == b and a != "negative" for a, b in pairs)
     fp = sum(a != b and b != "negative" for a, b in pairs)
     fn = sum(a != b and a != "negative" for a, b in pairs)
     report = dict(test_session=held, validation_session=validation_session,
+                  test_labels=sorted({t["label"] for t in test}),
                   threshold=model.threshold, precision=tp / max(tp + fp, 1),
                   recall=tp / max(tp + fn, 1), confusion=results,
                   negative_minutes=sum(t["duration"] for t in test if t["label"] == "negative") / 60,
-                  false_positives_on_negative=sum(b != "negative" for a, b in pairs if a == "negative"),
-                  note="Window metrics; run live evaluation for event latency and ten-minute false triggers")
+                  false_positives_on_negative=sum(p != "negative" for r in results
+                      if r["expected"] == "negative" for p in r["predictions"]),
+                  note="Positive metrics are per trial; negative safety count is per nonoverlapping window. Live event latency and false triggers still require measurement.")
     report["per_label"] = {
         label: dict(correct=sum(a == b == label for a, b in pairs),
                     missed=sum(a == label and b != label for a, b in pairs),
@@ -124,7 +173,10 @@ def train(folder, model_path, report_path, *, test_session=None):
         for label in LABELS
     }
     # Explicit gate: offline metrics and enough negative time are both required.
-    model.approved = report["precision"] >= .9 and report["recall"] >= .85 and report["negative_minutes"] >= 10 and report["false_positives_on_negative"] == 0
+    model.approved = (set(report["test_labels"]) == set(LABELS)
+                      and report["precision"] >= .9 and report["recall"] >= .85
+                      and report["negative_minutes"] >= 10
+                      and report["false_positives_on_negative"] == 0)
     report["approved"] = model.approved
     model.save(model_path)
     Path(report_path).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
