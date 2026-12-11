@@ -46,7 +46,7 @@ dotnet build .\vpet_plugin\VPet.Ringo.csproj "-p:VPetInstallDir=$vpetDir"
 .\.venv\Scripts\python.exe -m ring.apps.vpet collect data/vpet/s01_wave_01.jsonl --label wave --session s01 --ring AA:BB:CC:DD:EE:FF --wearing right_index_up --duration 1.2
 ```
 
-`PYTHONPATH=src` 需在当前 PowerShell 环境中设置，或先安装项目。采集标签：`wave` 挥手、`tap` 食指倒扣敲、`lift` 抓取提起、`dead` 手枪、`pet` 抚摸、`snap` 弹指、`double_tap` 指间双击、`slide_next`/`slide_prev` 两个滑动方向、`release` 放下松开、`negative` 静止和日常动作。每个动作从开始到结束单独录一段；负样本按日常动作连续录制，可用更长 `--duration`。每一轮都覆盖所有标签，至少录三轮；最后一轮只用于测试，前两轮分别用于训练和门槛选择。测试轮的负样本总计至少十分钟。保持固定手指和戒指朝向，录制文件不要手动截取或混入其他动作。
+`PYTHONPATH=src` 需在当前 PowerShell 环境中设置，或先安装项目。采集标签：`wave` 挥手、`tap` 食指倒扣敲、`lift` 抓取提起、`dead` 手枪、`snap` 弹指、`release` 放下松开、`negative` 静止和日常动作。`pet`、`slide_next`、`slide_prev`、`double_tap` 已停用，旧录制文件保留但训练时自动跳过。每个动作从开始到结束单独录一段；负样本按日常动作连续录制，可用更长 `--duration`。每一轮都覆盖当前七个标签，至少录三轮；最后一轮只用于测试，前两轮分别用于训练和门槛选择。测试轮的负样本总计至少十分钟。保持固定手指和戒指朝向，录制文件不要手动截取或混入其他动作。
 
 ```powershell
 python -m ring.apps.vpet train data/vpet data/vpet-model.json data/vpet-report.json
@@ -62,4 +62,6 @@ python -m ring.apps.vpet recognize data/vpet-model.json --ring AA:BB:CC:DD:EE:FF
 
 ## 候选树模型
 
-安装可选依赖后，可运行 `python -m ring.apps.vpet train-tree data/vpet data/vpet-tree-model.joblib data/vpet-tree-report.json`。训练用验证轮选择门槛，报告分别列出验证轮与测试轮的整段精确率、召回率和负样本误判窗口。只加载本机生成的 `.joblib` 模型。当前模型 `approved=false`，只能用 `python -m ring.apps.vpet recognize data/vpet-tree-model.joblib --ring D8:B9:F0:CE:F9:AF --observe-only` 观察输出，不会控制桌宠。
+首次安装树模型依赖，请在项目根目录执行 `uv lock`，再执行 `uv sync --locked --extra vpet`。如果锁文件已与 `pyproject.toml` 一致，直接执行第二条即可。
+
+安装可选依赖后，可运行 `python -m ring.apps.vpet train-tree data/vpet data/vpet-tree-model.joblib data/vpet-tree-report.json`。训练用验证轮选择门槛，报告分别列出验证轮与测试轮的整段精确率、召回率和负样本误判窗口。只加载本机生成的 `.joblib` 模型。旧模型包含已停用动作，需重新训练；训练结果未达标时 `approved=false`，只能用 `python -m ring.apps.vpet recognize data/vpet-tree-model.joblib --ring D8:B9:F0:CE:F9:AF --observe-only` 观察输出，不会控制桌宠。

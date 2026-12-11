@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-LABELS = ("wave", "tap", "lift", "dead", "pet", "snap", "double_tap",
-          "slide_next", "slide_prev", "release", "negative")
+LABELS = ("wave", "tap", "lift", "dead", "snap", "release", "negative")
+RETIRED_LABELS = frozenset(("pet", "slide_next", "slide_prev", "double_tap"))
 RATE = 50
 WINDOW = 0.8
 
@@ -120,7 +120,7 @@ class StreamRecognizer:
             return None
         self.last_inference = t
         label, confidence = self.model.predict(feature(self.samples))
-        if label == "negative":
+        if label not in LABELS or label == "negative":
             self.last_label = label
             self.pending_label = label
             return None

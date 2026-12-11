@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from .bridge import ringo_messages
-from .gestures import LABELS, Model, WINDOW, feature, valid_sample
+from .gestures import LABELS, RETIRED_LABELS, Model, WINDOW, feature, valid_sample
 
 
 def collect(path, *, label, session, ring, duration, wearing, prepare=3):
@@ -50,6 +50,8 @@ def load_trials(folder):
         if not rows or rows[0].get("type") != "trial" or rows[-1].get("complete") is not True:
             raise ValueError(f"incomplete trial: {path}")
         meta = rows[0]
+        if meta.get("label") in RETIRED_LABELS:
+            continue
         if meta.get("label") not in LABELS or not meta.get("session"):
             raise ValueError(f"invalid trial metadata: {path}")
         samples = [s for row in rows[1:-1] if (s := valid_sample(row)) is not None]

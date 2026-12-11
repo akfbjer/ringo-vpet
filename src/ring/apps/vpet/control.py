@@ -5,8 +5,7 @@ import numpy as np
 
 from .bridge import VPetSession
 
-COMMAND = {"tap": "STUDY", "dead": "PLAY_DEAD", "pet": "PET", "snap": "FEED",
-           "double_tap": "PANEL_TOGGLE", "slide_next": "PANEL_NEXT", "slide_prev": "PANEL_PREV"}
+COMMAND = {"tap": "STUDY", "dead": "PLAY_DEAD", "snap": "FEED"}
 
 
 class Controller:

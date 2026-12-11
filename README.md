@@ -17,6 +17,8 @@ uv sync --locked
 uv run --locked ring-studio
 ```
 
+如果 `uv sync --locked` 提示 `uv.lock needs to be updated`，说明依赖配置与锁文件不一致。先执行 `uv lock` 更新锁文件，再执行 `uv sync --locked`。使用桌宠手势树模型时，改用 `uv sync --locked --extra vpet` 安装可选依赖。请将更新后的 `uv.lock` 与 `pyproject.toml` 一起保存到项目。
+
 若终端提示找不到 `uv`，可以先执行 `python -m pip install uv`；有多个 Python 环境时，请确认使用 Python 3.12 或更新版本。
 
 macOS 弹出蓝牙权限请求时选择允许。其他系统也需要打开蓝牙并授予程序访问权限。关闭正在连接同一枚戒指的其他桌面工具、手机应用或 BLE 调试器。

@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from ring.apps.vpet.control import Controller
-from ring.apps.vpet.gestures import Model, StreamRecognizer, feature
+from ring.apps.vpet.gestures import LABELS, Model, StreamRecognizer, feature
 
 
 class FakeSession:
@@ -39,6 +39,14 @@ class GestureTests(unittest.TestCase):
         self.assertIsNone(recognizer.push(dict(type="imu", timestamp=1,
                                                acc=[0, 0, 9.8], gyr=[0, 0, 0],
                                                discontinuity=True)))
+
+    def test_retired_gestures_have_no_vpet_action(self):
+        session = FakeSession()
+        control = Controller(session)
+        for label in ("pet", "slide_next", "slide_prev", "double_tap"):
+            self.assertNotIn(label, LABELS)
+            self.assertIsNone(control.event(dict(label=label)))
+        self.assertEqual(session.commands, [])
 
     def test_status_toggle_and_release(self):
         session = FakeSession()
