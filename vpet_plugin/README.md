@@ -304,8 +304,10 @@ PYTHONPATH=src ~/venvs/ringo-dl/bin/python tmp/dl/imudino_finetune.py --deploy \
 | 部署产物 | 训练口径 | 报告数字（**都是 in-sample**） |
 | --- | --- | --- |
 | `tmp/dl/imudino-deploy.pt`（227 MB，IMUDINO 85M 微调、5669 万可训练参数） | 3 轮全进权重，门限 0.0 / 间隔 0.0 | 精确率 0.9963、召回率 0.9888、负样本误触 94 窗（6546 个窗口） |
-| `data/vpet-deploy-aligned.npz`（455 KB，自训 CNN） | 3 轮全进权重 + `--align-gravity` | 精确率 1.0000、召回率≈0.989、负样本误触 1 窗 |
+| `data/vpet-deploy-aligned.npz`（455 KB，自训 CNN，`--epochs 8 --seed 0`） | 3 轮全进权重 + `--align-gravity` | 精确率 1.0000、召回率 0.9777、负样本误触 13 窗 |
+| `data/vpet-dl.npz`（455 KB，自训 CNN，README 早先那条 `--epochs 30`） | 3 轮全进权重 + `--align-gravity` | 精确率 1.0000、召回率 0.9888、负样本误触 1 窗 |
 
+两份自训 CNN 部署模型只有训练轮数不同（8 轮 vs 30 轮），30 轮那版的 in-sample 指标更好；两者都能被插件直接加载。
 - 门限依然必须显式给出：没有留出数据就没有可选的依据。`approved` 恒为 `false`、`test_session` 为 `null`，npz 的 `deploy=true` 会被 `recognize`/`demo` 标注成"部署模型（未过离线门槛）"。
 - **IMUDINO 的 `.pt` 插件加载不了**：`gestures.Model.load` 只认 `.joblib`/`.npz`，运行时是 numpy 重放、不需要 torch，而这份权重需要 torch（而且要 `strict=False` 加载只含解冻子集的 `state`）。所以插件用的部署模型仍是自训 CNN 的 `.npz`；IMUDINO 权重适合离线复现，要真正上线得再加一条 torch 运行时。CPU 单窗推理（length 48 / rate 50）：IMUDINO 批量 1 约 20.3 ms、批量 25 约 10.5 ms，自训 CNN 是 4.3–4.8 ms。
 - 权重 227 MB 超过 GitHub 单文件上限，且 `.gitignore` 明确不提交 checkpoint，所以放在清华云盘：<https://cloud.tsinghua.edu.cn/u/d/5a4528993d494b6d9a80/>。文件清单、加载方法、许可提醒见仓库里的 `vpet_plugin/MODELS.md`（云盘同目录下另有一份 `MANIFEST.md`）。
