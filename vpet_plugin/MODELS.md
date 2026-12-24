@@ -1,7 +1,8 @@
 # Ringo VPet 手势识别 · 训练产物清单（2026-12-24，已发布版）
 
-上传位置（清华云盘上传链接，打开链接页即可看到/下载下列文件）：
-<https://cloud.tsinghua.edu.cn/u/d/5a4528993d494b6d9a80/>
+链接：
+<https://cloud.tsinghua.edu.cn/u/d/5a4528993d494b6d9a80/>（上传链接）
+<https://cloud.tsinghua.edu.cn/d/3190da2f54494388a61b/>（下载链接）
 
 仓库里不放权重：`.gitignore` 里写明不提交 checkpoint，而且单个 `.pt` 有 227 MB，超过 GitHub 单文件 100 MB 上限。仓库只保留代码、文档与报告里的数字（见 `vpet_plugin/README.md`）。
 
