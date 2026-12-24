@@ -206,3 +206,109 @@ PYTHONPATH=src python -m ring.apps.vpet train-dl data/vpet_full data/vpet-dl.npz
 ```
 
 注意：实时模式需要 `ring-studio` 已连上戒指并在推流（窗口只订阅、不自己连 BLE，所以戒指同时只能被一个程序占用）；点"停止"或关窗会断开订阅。部署模型 `data/vpet-dl.npz` 没有留出轮次，界面会明确标注"部署模型（未过离线门槛）"，它的风险是运行时的误触发率（见上节实测）。
+
+## IMUDINO 基座模型（冻结特征 + 探针）
+
+课程提供的 IMU 基座模型 [IMUDINO](https://arxiv.org/abs/2611.07437)（权重 [Octopus1/IMUDINO](https://huggingface.co/Octopus1/IMUDINO)、代码 [IMUDINO-Release](https://github.com/Cambrian-yzt/IMUDINO-Release)）把这套网络当成通用 IMU 表征；我们用它在本数据集上做了一次**不微调**的对照。
+
+| 项 | 事实 |
+| --- | --- |
+| 架构 | `IMUFormer`：Conv1d patchify(6→768, k=s=16) → 频率感知正弦位置编码 → [CLS + 4 寄存器 + L/16 patch] → 12 层 ViT（24 头、dim 768、MLP 4×、drop_path 0.3）→ final norm；85,106,688 参数 |
+| 预训练 | DINOv2 式自监督（DINO + iBOT++ + KoLeo）配语义保持的 IMU 变换（裁剪、幅值/时间缩放、SO(3) 旋转、重采样、通道掩码），约 11,600 小时（Capture24 + SHL + PAAWS-Lab） |
+| 输入约定 | 原始六轴（acc XYZ 后接 gyr XYZ）、**内部不做任何归一化**；长度与采样率可变（`freqs` 参与位置编码）；`masks` 标出有效样本 |
+| 论文口径 | HAR 用**冻结特征 + 两层 MLP 探针**、LOSO 交叉验证，7 个数据集平均 macro F1 88.35（6M）/89.73（85M）；窗口敏感性实验（附录 G）最短 1.28 s、采样率 25–200 Hz |
+| 许可 | 论文 CC BY-NC-SA 4.0，权重仓库 **GPL-3.0** |
+
+接法：`tmp/dl/imudino_features.py` 复用仓库自己的窗口抽取（`dl_data.trial_windows`：评测窗按活动度取前 3、训练窗 ≤6、负样本不重叠全覆盖），窗口尾部对齐、前补零到 16 的整倍数并用 `masks` 标出无效 patch，单窗取 `cls_token`(768) 拼有效 patch 均值(768) = 1536 维冻结特征；`tmp/dl/imudino_probe.py` 用与 `dataset.train`/`dl.train_dl` 完全相同的三折留一、阈值/间隔网格和验收门槛训探针（论文用 Logistic Regression，这里另跑 MLP 对照）。
+
+| 配置（冻结特征 + 探针） | 训练轮次 | 均值精确率 | 均值召回率 | 达标 | 负样本误触窗 |
+| --- | --- | --- | --- | --- | --- |
+| 窗口 0.8 s、重力对齐 + 去静止、LogisticRegression | 1 轮 | 0.907 | 0.619 | 0/3 | 33–90 |
+| 同上、MLP(128) | 1 轮 | 0.882 | 0.641 | 0/3 | 32–75 |
+| 同上、LogisticRegression | 2 轮 | **0.956** | **0.810** | 1/3 | 42–67 |
+| 同上、MLP(128) | 2 轮 | 0.945 | 0.778 | 1/3 | 22–44 |
+| 窗口 0.96 s（正好 3 个 patch、不补零） | 1 轮 | 0.915 | 0.660 | 0/3 | 18–84 |
+| 只去静止、不做重力对齐 | 1 轮 | 0.898 | 0.682 | 0/3 | 48–72 |
+| 只做重力对齐、不去静止 | 1 轮 | 0.856 | 0.543 | 0/3 | 11–113 |
+| 逐窗口 z-score | 1 轮 | 0.897 | 0.524 | 0/3 | 56–184 |
+| 按重力幅值缩放 | 1 轮 | 0.881 | 0.634 | 0/3 | 34–99 |
+| 按重力幅值缩放 | 2 轮 | 0.938 | 0.786 | 1/3 | 35–82 |
+
+对照（同一套窗口/判决/门槛）：kNN 0.894/0.719（误触 11–17）、候选树 0.912/0.726（8–18）、自训 CNN 原协议 0.860/0.533（15–68）、自训 CNN 宽配置 0.908/0.799（26–65）。
+
+结论：
+
+1. **能用，而且是目前最强的表征**：完全不微调，冻结特征 + 线性探针在两轮配置下 0.956/0.810，精确率与召回率都超过自训 CNN 的 0.908/0.799；在"只给一轮训练数据"的严格协议下 0.907/0.619 也明显好于自训 CNN 的 0.860/0.533（但仍低于"最终模型本来就用两轮"的 kNN/候选树）。把骨干真正微调一遍的结果见下一节。
+2. **静止校正不可省**：不做任何校正时 0.856/0.543 是最差一行；逐窗口 z-score 反而更差（0.897/0.524，误触最多到 184）。基座模型吃的是"物理意义正确"的原始 IMU，与论文"内部不归一化"的设定一致。
+3. **"最短 1.28 s"的限制被实测否定**：0.8 s（补零到 3 个 patch、首 patch 被 mask）照样工作，0.96 s（正好 3 patch、不补零）略好（0.915/0.660）。1.28 s 在离线切不出来（正样本只有 1.21 s），但实机上窗口可以跨过提示前的静息段，值得之后再试。
+4. **安全门槛依旧全线不通过**：误触窗 11–184，没有一行到 0。"零误触"是数据集层面的天花板，换更强表征也没解决。
+5. **代价与许可**：85M 参数、CPU 单窗 20.9 ms（批量 15.9 ms），约是自训 CNN（4.3–4.8 ms）的 4 倍，20 Hz 轮询占一个核约 32%；全数据集（628 个 trial）抽一遍特征约 6 分钟，探针拟合+评测每折 2.6 秒。权重仓库是 **GPL-3.0**（论文 CC BY-NC-SA 4.0），部署或分发前需确认用途是否接受。
+
+### 端到端微调（`tmp/dl/imudino_finetune.py`）
+
+冻结探针之后又做了一次真微调：解锁最后 4 层 transformer + final norm（28,350,727 个可训练参数，占 85M 的三分之一）外加一个 LayerNorm + Linear 头，切分、阈值/间隔网格与验收门槛都和 `dl.train_dl` 一模一样；每轮在线增广（旋转 12°、时移 ±10%、幅值缩放 ±10%、jitter/cutout），AdamW 双学习率（骨干 5e-5 / 头 3e-3）、OneCycleLR、类权重 + label smoothing 0.05、梯度裁剪 1.0、早停 5 轮。CPU 上每折 3–6.5 分钟。为控制预算，每个 trial 采样正样本 4 窗、负样本 8 窗（`--pos-windows`/`--neg-windows`），每轮的门限网格只用验证轮的 56 个 trial（`--eval-trials`）——这三项只是省算力，协议本身未改。
+
+| 配置（端到端微调） | 训练轮次 | 均值精确率 | 均值召回率 | 逐轮 P / R / 误触窗 | 达标 |
+| --- | --- | --- | --- | --- | --- |
+| 最后 4 层 + 线性头 | 1 轮 | 0.899 | 0.651 | s01 0.917/0.618/41 · s02 0.939/0.678/82 · s03 0.843/0.656/117 | 0/3 |
+| 最后 4 层 + 线性头 | 2 轮 | **0.944** | **0.821** | s01 0.930/0.742/65 · s02 0.970/0.889/60 · s03 0.932/0.833/127 | 1/3 |
+| 最后 8 层 + 线性头 | 1 轮 | 0.896 | 0.672 | s01 0.925/0.556/18 · s02 0.940/0.789/106 · s03 0.823/0.672/146 | 0/3 |
+| 最后 8 层 + 线性头（`--pos-windows 6 --neg-windows 12`） | 2 轮 | 0.945 | 0.805 | s01 0.920/0.708/49 · s02 0.993/0.844/43 · s03 0.923/0.861/119 | 1/3 |
+| 最后 8 层 + 线性头（`--holdout 4 --select-last`：诚实选择集 + 用满 12 轮） | 2 轮 | **0.965** | **0.829** | s01 0.957/0.758/45 · s02 0.994/0.878/37 · s03 0.944/0.850/107 | **2/3** |
+
+与冻结探针（同一套协议）对照：原协议 0.899/0.651 对 0.907/0.619；两轮 0.944/0.821 对 0.956/0.810。解冻到 8 层、放开窗口采样后差距收窄但没消失：原协议 0.896/0.672、两轮 0.945/0.805（召回 −0.016，精确率 +0.001），说明"解冻更多层 + 更多窗"基本只是平手。
+
+**早停被污染的诊断**：两轮配置下验证轮在训练集里，验证分数不到两个 epoch 就饱和到 P 1.0 / R 0.98，于是三折的 `best_epoch` 全部落在 **2/7**——真正训练出来的权重只跑了两轮就被早停冻结，宽配置的数字被系统性低估；反过来，只有原协议（验证轮不在训练集里）的最佳 epoch 落在 3–5 轮，是比较健康的位置。
+
+**修正后的最好结果**：把门限选择换到不参与训练的选择集（`--holdout 4`：每个拟合轮的每个类别里抽 4 个 trial 留出，共 56 个 trial）并强制用满 12 轮（`--select-last`）之后，同样的骨干、学习率与窗口采样跑出 **0.965 / 0.829**，其中两折（s02、s03）同时满足 P≥0.9 与 R≥0.85，三折的 `best_epoch` 落到 11–12 —— 上面的诊断被证实：宽配置之前的平庸主要来自"被污染的验证集引发的一步早停"，而不是容量或数据不够。注意这一行同时改了两件事（选择集变诚实、预算从 2 轮变成 12 轮），并且留出的 56 个 trial（约 6% 的拟合数据）退出了训练，所以增益不能全部归给"选择集变诚实"。
+
+**这一行的位置**：均值 0.965 / 0.829 已经超过冻结探针（0.956/0.810）、自训 CNN 宽+对齐（0.908/0.799）、候选树（0.899/0.739）与 kNN（0.894/0.700），是这份三轮数据上精确率与召回同时最高的一组；但零误触门槛仍然没人过（误触窗 37–107），s01 那折依旧偏弱（R 0.758）。
+
+微调的结论：
+
+1. **召回被推上来了**：两轮配置均值召回 0.810 → 0.821，最好的一折（留出 s02）到 **0.889**，是本数据集所有方法里最高的召回；原协议下 0.619 → 0.651，比自训 CNN 的 0.533 高 0.12。
+2. **但精确率掉了、误触涨了**：均值精确率 0.956 → 0.944，负样本误触窗 42–67 → 60–127（留出 s03 直接翻倍到 127）。也就是说微调主要是在把工作点往召回方向推，而不是提升可分性——冻住骨干的线性探针本来就已贴着这份三轮数据的上限。
+3. **训练曲线是过拟合的样子**：两轮配置下验证轮也在训练集里，被记到 P 1.0 / R 0.98，训练 loss 从 1.6 掉到 0.33，最佳 epoch 总落在 3–6，早停一接管就不再涨。留出轮的 P/R 才是真实水平，验证轮的数字不能拿来下结论。
+4. **零误触门槛依然没人过**：微调后误触更多，`approved` 仍全为 `false`。
+5. 想同时保住精确率和召回，下一步应解冻更多层（`--unfreeze 8/12`）、放开窗口采样（`--pos-windows 6 --neg-windows 12`）或叠加困难负样本挖掘；这些都以 CPU 时间为代价（当前每折已要 3–6.5 分钟）。
+
+复现（权重放在 `tmp/imudino/`，340 MB、不入库；`tmp/dl/imudino_shim.py` 在装不上 timm/torchvision 时接管层实现）：
+
+```bash
+PYTHONPATH=src ~/venvs/ringo-dl/bin/python tmp/dl/imudino_features.py --out tmp/dl/imudino-w08.npz
+PYTHONPATH=src ~/venvs/ringo-dl/bin/python tmp/dl/imudino_probe.py --features tmp/dl/imudino-w08.npz --report tmp/dl/imudino-w08-lr.json
+PYTHONPATH=src ~/venvs/ringo-dl/bin/python tmp/dl/imudino_finetune.py --test-session s03 --wide \
+    --epochs 16 --patience 5 --pos-windows 4 --neg-windows 8 --batch 32 --unfreeze 4 --threads 3 \
+    --verbose --report tmp/dl/imudino-ft-wide-s03.json
+PYTHONPATH=src ~/venvs/ringo-dl/bin/python tmp/dl/imudino_finetune.py --test-session s02 --wide \
+    --holdout 4 --select-last --epochs 12 --batch 32 --unfreeze 8 --pos-windows 6 --neg-windows 12 \
+    --threads 4 --verbose --report tmp/dl/imudino-ft8h-s02.json
+PYTHONPATH=src ~/venvs/ringo-dl/bin/python tmp/dl/summary.py
+```
+
+### 部署模型与已发布权重（清华云盘）
+
+`train-dl --deploy` 关掉留出后的部署模型是**全部三轮录音都进权重**的那一份；IMUDINO 微调侧的同一件事由 `tmp/dl/imudino_finetune.py --deploy` 提供。两边都用实测均值最高的那一行参数：
+
+```bash
+# 自训 CNN：全量训练 + 重力对齐，导出的 npz 能被插件直接加载
+PYTHONPATH=src python -m ring.apps.vpet train-dl data/vpet_full data/vpet-deploy-aligned.npz \
+  data/vpet-deploy-aligned.json --deploy --threshold 0.0 --margin 0.0 --align-gravity --epochs 8
+# IMUDINO 微调：全量训练，门限取宽配置实测里各折独立选出的常量
+PYTHONPATH=src ~/venvs/ringo-dl/bin/python tmp/dl/imudino_finetune.py --deploy \
+  --threshold 0.0 --margin 0.0 --epochs 12 --batch 32 --unfreeze 8 \
+  --pos-windows 6 --neg-windows 12 --threads 5 \
+  --report tmp/dl/imudino-deploy.json --model tmp/dl/imudino-deploy.pt
+```
+
+| 部署产物 | 训练口径 | 报告数字（**都是 in-sample**） |
+| --- | --- | --- |
+| `tmp/dl/imudino-deploy.pt`（227 MB，IMUDINO 85M 微调、5669 万可训练参数） | 3 轮全进权重，门限 0.0 / 间隔 0.0 | 精确率 0.9963、召回率 0.9888、负样本误触 94 窗（6546 个窗口） |
+| `data/vpet-deploy-aligned.npz`（455 KB，自训 CNN，`--epochs 8 --seed 0`） | 3 轮全进权重 + `--align-gravity` | 精确率 1.0000、召回率 0.9777、负样本误触 13 窗 |
+| `data/vpet-dl.npz`（455 KB，自训 CNN，README 早先那条 `--epochs 30`） | 3 轮全进权重 + `--align-gravity` | 精确率 1.0000、召回率 0.9888、负样本误触 1 窗 |
+
+两份自训 CNN 部署模型只有训练轮数不同（8 轮 vs 30 轮），30 轮那版的 in-sample 指标更好；两者都能被插件直接加载。
+- 门限依然必须显式给出：没有留出数据就没有可选的依据。`approved` 恒为 `false`、`test_session` 为 `null`，npz 的 `deploy=true` 会被 `recognize`/`demo` 标注成"部署模型（未过离线门槛）"。
+- **IMUDINO 的 `.pt` 插件加载不了**：`gestures.Model.load` 只认 `.joblib`/`.npz`，运行时是 numpy 重放、不需要 torch，而这份权重需要 torch（而且要 `strict=False` 加载只含解冻子集的 `state`）。所以插件用的部署模型仍是自训 CNN 的 `.npz`；IMUDINO 权重适合离线复现，要真正上线得再加一条 torch 运行时。CPU 单窗推理（length 48 / rate 50）：IMUDINO 批量 1 约 20.3 ms、批量 25 约 10.5 ms，自训 CNN 是 4.3–4.8 ms。
+- 权重 227 MB 超过 GitHub 单文件上限，且 `.gitignore` 明确不提交 checkpoint，所以放在清华云盘。文件清单、加载方法、许可提醒见仓库里的 `vpet_plugin/MODELS.md`（云盘同目录下另有一份 `MANIFEST.md`）。
+- **一处前后不一致要说明**：上一节「部署模型」写的部署建议是宽配置时代的结论（`--train-on-validation` + `--align-gravity`），而这里选的口径是实测均值最高的那一行（`--holdout 4 --select-last`、不含 `--align-gravity`，均值 0.965 / 0.829）。两者在各自的实验里都是最好的，但**从未在同一配置下正面对比过**，所以这里选后者只是"跟着实测最好的数字走"，不等于证明它更好。
