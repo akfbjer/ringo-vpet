@@ -13,6 +13,8 @@
 | `imudino-deploy.pt`（227 MB） | IMUDINO 85M 端到端微调，**全部三轮录音都进了权重**（`--unfreeze 8 --pos-windows 6 --neg-windows 12 --epochs 12 --batch 32`，门限/间隔 0.0/0.0 取自宽配置实测里各折独立选出的结果）。报告 `imudino-deploy.json` 里的 P 0.9963 / R 0.9888 **是 in-sample 数字**（模型见过全部数据），`approved` 恒为 `false`，唯一诚实的风险指标是运行时误触发率。 |
 | `vpet-deploy-aligned.npz`（455 KB） | 自训 CNN 部署模型，`--epochs 8 --seed 0` + `--align-gravity`。**插件 / `recognize` / `demo` 可以直接加载**（纯 numpy 重放，不需要 torch）：in-sample P 1.0000 / R 0.9777 / 负样本误触 13 窗。 |
 | `vpet-dl.npz`（455 KB） | 早先那版自训 CNN 部署模型（`--epochs 30 --align-gravity`），同样能被插件加载：in-sample P 1.0000 / R 0.9888 / 负样本误触 1 窗。两份 CNN 部署模型只有训练轮数不同（8 vs 30 轮），30 轮那版 in-sample 指标更好。 |
+| `vpet-deploy-tuned.npz`（455 KB，**已进仓库**：`vpet_plugin/models/`） | 上表 `vpet-deploy-aligned.npz` 的**运行时调优版**：权重与训练完全一致，只把判决常量改成 `threshold 0.70 / margin 0.30`。出厂常量是 `0.0/0.0`（等于关掉门限），实测误触发 ≈4 次/分钟；换成这个版本 + `--debounce 0.25` 后降到 ≈0.03 次/分钟（15 分钟负样本 1 次），正样本命中 0.97。根因与数值见 `vpet_plugin/RUNTIME.md`。 |
+| `imudino-deploy-tuned.pt`（227 MB，云盘） | 上表 `imudino-deploy.pt` 的同类调优版：`threshold 0.80 / margin 0.30`，权重未动。配合 `debounce 0.20`：误触发 5.50 → **0.30 次/分钟**（10 分钟负样本、2/30 段触发），命中 1.000。生成方式是一段 5 行的 `torch.load`/改字典/`torch.save`，见 `vpet_plugin/RUNTIME.md` §3 路线 B。 |
 
 IMUDINO 权重的用法（需要 torch；插件运行时装的是 numpy 路径、Windows `.venv` 不含 torch）：
 

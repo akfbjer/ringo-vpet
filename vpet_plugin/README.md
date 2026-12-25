@@ -177,6 +177,7 @@ PYTHONPATH=src python -m ring.apps.vpet train-dl data/vpet_full data/vpet-dl.npz
 - **门限必须显式给出**：没有留出数据就没有可选的依据，缺 `--threshold`/`--margin` 时 `train_dl` 直接报错。默认工作点取宽配置实测里各折独立选出的结果 `--threshold 0.0 --margin 0.0`（12 次宽配置里 10 次独立选到 `threshold 0.0`、10 次选到 `margin 0.0`）——说明 softmax 置信度阈值在本数据集上几乎不起作用，判决实际由"argmax + trial 相邻投票 + 运行时去抖/冷却"承担。
 - 报告里的精确率/召回率是**训练集数字**（模型都见过），`approved` 恒为 `false`、`test_session` 为 `null`；npz 的 meta 带 `deploy=true`，`recognize` 遇到它会打印一条"没有留出评测"的警告并放行（不必加 `--observe-only`）。
 - 该模型唯一诚实的风险指标是运行时的误触发率（见上节实测）：每 20 秒日常手部动作 1–4 次误触发、10 条负样本里 5–10 条至少触发一次，且三折都过不了 `false_positives_on_negative == 0`。所以部署版适合演示与自用，不适合无人值守；拿到第四个会话的数据后应重新评测。
+- **运行时修正（2026-12-25）**：上面这条风险的根源已经定位并修好——`(0.0, 0.0)` 让门限恒真（每个窗口都必须猜一个标签）、`debounce 0.05` 与 96% 的窗口重叠等价于无去抖，再叠加 [gestures.py:152](src/ring/apps/vpet/gestures.py#L152) 的"同标签不重复触发"，提示前的一次误触发会把真手势吃掉。改用 `(0.7, 0.3)` + `--debounce 0.25` 后，端到端实测误触发从 ≈4 次/分钟降到 ≈0.03 次/分钟（15 分钟真实负样本里 1 次），正样本命中仍有 0.97。根因、数值表、可复现工具与边界见 [RUNTIME.md](vpet_plugin/RUNTIME.md)。
 
 回归测试：`PYTHONPATH=src python -m unittest discover -s qa -p test_vpet_dl.py`，包含 numpy 与 torch 逐层一致性、重力对齐机制、识别器接线，以及部署路径（`--deploy` 必须显式给门限、导出模型带 `deploy` 标记）；未装 torch 时相关用例自动跳过。
 
@@ -306,8 +307,10 @@ PYTHONPATH=src ~/venvs/ringo-dl/bin/python tmp/dl/imudino_finetune.py --deploy \
 | `tmp/dl/imudino-deploy.pt`（227 MB，IMUDINO 85M 微调、5669 万可训练参数） | 3 轮全进权重，门限 0.0 / 间隔 0.0 | 精确率 0.9963、召回率 0.9888、负样本误触 94 窗（6546 个窗口） |
 | `data/vpet-deploy-aligned.npz`（455 KB，自训 CNN，`--epochs 8 --seed 0`） | 3 轮全进权重 + `--align-gravity` | 精确率 1.0000、召回率 0.9777、负样本误触 13 窗 |
 | `data/vpet-dl.npz`（455 KB，自训 CNN，README 早先那条 `--epochs 30`） | 3 轮全进权重 + `--align-gravity` | 精确率 1.0000、召回率 0.9888、负样本误触 1 窗 |
+| `vpet_plugin/models/vpet-deploy-tuned.npz`（455 KB，= 上一行把门限改成 0.70/0.30） | 3 轮全进权重 + `--align-gravity`，**只改判决常量** | 权重与训练没动，in-sample 数字同上；**运行时误触发实测 40 次/5 分钟 → 1 次/15 分钟**（见 [RUNTIME.md](vpet_plugin/RUNTIME.md)） |
 
 两份自训 CNN 部署模型只有训练轮数不同（8 轮 vs 30 轮），30 轮那版的 in-sample 指标更好；两者都能被插件直接加载。
+- **运行时调优版本（2026-12-25）**：`vpet_plugin/models/vpet-deploy-tuned.npz`（CNN，门限 0.70/0.30）与 `tmp/dl/imudino-deploy-tuned.pt`（IMUDINO，门限 0.80/0.30）只改了判决常量，权重与训练完全一致。用法：模型换成调优版 + 命令加 `--debounce 0.25`（`demo` 与 `recognize` 同名参数）；IMUDINO 侧还要把识别器的 `debounce` 提到 0.20–0.25。这样做的代价是提示→事件中位延迟从 0.15 s（错误标签先响的假象）变成 0.99 s。详见 [RUNTIME.md](vpet_plugin/RUNTIME.md)。
 - 门限依然必须显式给出：没有留出数据就没有可选的依据。`approved` 恒为 `false`、`test_session` 为 `null`，npz 的 `deploy=true` 会被 `recognize`/`demo` 标注成"部署模型（未过离线门槛）"。
 - **IMUDINO 的 `.pt` 插件加载不了**：`gestures.Model.load` 只认 `.joblib`/`.npz`，运行时是 numpy 重放、不需要 torch，而这份权重需要 torch（而且要 `strict=False` 加载只含解冻子集的 `state`）。所以插件用的部署模型仍是自训 CNN 的 `.npz`；IMUDINO 权重适合离线复现，要真正上线得再加一条 torch 运行时。CPU 单窗推理（length 48 / rate 50）：IMUDINO 批量 1 约 20.3 ms、批量 25 约 10.5 ms，自训 CNN 是 4.3–4.8 ms。
 - 权重 227 MB 超过 GitHub 单文件上限，且 `.gitignore` 明确不提交 checkpoint，所以放在清华云盘。文件清单、加载方法、许可提醒见仓库里的 `vpet_plugin/MODELS.md`（云盘同目录下另有一份 `MANIFEST.md`）。
